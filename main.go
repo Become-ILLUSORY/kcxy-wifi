@@ -172,9 +172,22 @@ func run(cfg Config, portal *Portal, once bool) int {
 			continue
 		}
 
-		// 先看网卡本身能不能上网。USB 共享、其他网卡等场景下即使门户说
-		// 未认证，实际上网也是通的，这时不该再去认证，白白触发风控。
-		if HasInternet(cfg.Iface, cfg.PortalHost, second(5)) {
+		// 同时看门户侧和实际外网连通性：
+		// - 门户离线、外网也不通：正常掉线，重新认证
+		// - 门户在线但外网不通：会话已失效或被限速，重新认证
+		// - 门户离线但外网能通：USB 共享等场景，不该额外认证触发风控
+		online := portal.IsOnline()
+		internet := HasInternet(cfg.Iface, cfg.PortalHost, cfg.TestURL, second(5))
+		if online && internet {
+			logInfo("在线状态正常")
+			failures = 0
+			if once {
+				return 0
+			}
+			time.Sleep(second(cfg.CheckInterval))
+			continue
+		}
+		if !online && internet {
 			logInfo("网络已连通，无需认证")
 			failures = 0
 			if once {
@@ -183,10 +196,7 @@ func run(cfg Config, portal *Portal, once bool) int {
 			time.Sleep(second(cfg.CheckInterval))
 			continue
 		}
-
-		online := portal.IsOnline()
 		if online {
-			// 门户说在线但探测不通，可能是探测被拦或临时抖动，再确认一次
 			logWarn("门户显示在线但外网探测不通，重新认证")
 		} else {
 			logInfo("检测到未认证或已掉线，开始登录")
@@ -226,12 +236,12 @@ func run(cfg Config, portal *Portal, once bool) int {
 		}
 
 		if needValidCode {
-			// 门户要求验证码时脚本无法完成认证，继续高频重试只会延长风控时间
-			logError("门户要求验证码，脚本无法自动完成。请用浏览器登录一次，或等待风控解除")
+			// 验证码无法自动通过，高频重试只会延长风控，改成长退避等待解除
+			logError("门户要求验证码，脚本无法自动完成；%d 秒后再试。请用浏览器登录一次或等待风控解除", cfg.ValidCodeSecond)
 			if once {
 				return 1
 			}
-			time.Sleep(second(cfg.BackoffSecond))
+			time.Sleep(second(cfg.ValidCodeSecond))
 			failures = 0
 			continue
 		}
@@ -274,8 +284,20 @@ func reconnectWifi(cfg Config) {
 		return
 	}
 	logWarn("尝试重连无线 %s", cfg.SSID)
-	cmd := exec.Command("nmcli", "device", "connect", cfg.Iface)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		logWarn("nmcli 重连失败: %s", strings.TrimSpace(string(out)))
+	// 设备处于「已连接但没网」的半死状态时，device connect 会直接报
+	// already connected；按连接名重新激活才会真正重连。
+	out, err := exec.Command("nmcli", "connection", "up", "id", cfg.SSID, "ifname", cfg.Iface).CombinedOutput()
+	if err == nil {
+		logInfo("无线 %s 已重新连接", cfg.SSID)
+		return
 	}
+	logWarn("nmcli connection up 失败: %s", strings.TrimSpace(string(out)))
+
+	exec.Command("nmcli", "device", "disconnect", cfg.Iface).Run()
+	out, err = exec.Command("nmcli", "device", "connect", cfg.Iface).CombinedOutput()
+	if err != nil {
+		logWarn("nmcli 重连失败: %s", strings.TrimSpace(string(out)))
+		return
+	}
+	logInfo("无线 %s 已重新连接", cfg.SSID)
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,17 +42,21 @@ type Config struct {
 	RetryInterval int
 	MaxRetries    int
 	BackoffSecond int
+	// ValidCodeSecond 是门户要求验证码后的等待时间。这类风控脚本无法自动
+	// 通过，继续频繁重试只会延长封禁，默认等 15 分钟。
+	ValidCodeSecond int
 }
 
 func DefaultConfig() Config {
 	return Config{
-		Iface:         "wlan0",
-		PortalHost:    "10.147.103.3",
-		TestURL:       "http://www.baidu.com",
-		CheckInterval: 30,
-		RetryInterval: 5,
-		MaxRetries:    6,
-		BackoffSecond: 120,
+		Iface:           "wlan0",
+		PortalHost:      "10.147.103.3",
+		TestURL:         "http://www.baidu.com",
+		CheckInterval:   30,
+		RetryInterval:   5,
+		MaxRetries:      6,
+		BackoffSecond:   120,
+		ValidCodeSecond: 900,
 	}
 }
 
@@ -74,6 +79,9 @@ func LoadConfig(path string) (Config, error) {
 		}
 		accounts, err := LoadAccounts(accountsFile)
 		if err != nil {
+			if errors.Is(err, os.ErrPermission) {
+				return cfg, fmt.Errorf("%w；账号文件仅 root 可读，请用 sudo 运行", err)
+			}
 			return cfg, err
 		}
 		cfg.Accounts = append(cfg.Accounts, accounts...)
@@ -222,6 +230,8 @@ func assignConfig(cfg *Config, accountsFile *string, key, value string) error {
 		return intField(&cfg.MaxRetries)
 	case "backoff_interval":
 		return intField(&cfg.BackoffSecond)
+	case "validcode_backoff":
+		return intField(&cfg.ValidCodeSecond)
 	}
 	return nil
 }

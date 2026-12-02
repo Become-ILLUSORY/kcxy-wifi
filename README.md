@@ -12,10 +12,12 @@
 3. `POST /eportal/InterFace.do?method=login` 提交账号密码
 4. 定期 `POST /eportal/InterFace.do?method=getOnlineUserInfo` 检测在线状态
 
-检测掉线的判据有两条，任一不满足就重新认证：
+检测掉线时同时看门户状态和实际连通性，任一异常就重新认证：
 
 - 门户的 `getOnlineUserInfo` 返回 `userIndex` 为空
-- 访问 `test_url` 失败或被重定向回门户
+- 外网探测不通：标准 `generate_204` 地址必须严格返回 204 且无重定向，
+  否则说明被门户劫持；这些地址不可达时用 `test_url` 兜底，并检查响应
+  是否被重定向或替换成门户页面
 
 ## 安装（Arch Linux / AUR）
 
@@ -83,8 +85,8 @@ INFO  在线状态正常
 systemctl status kcxy-wifi     # 看服务状态
 sudo systemctl stop kcxy-wifi  # 停止守护（不会注销）
 sudo systemctl restart kcxy-wifi
-kcxy-wifi -status              # 查询门户侧在线状态
-kcxy-wifi -once                # 只认证一次，不常驻
+sudo kcxy-wifi -status         # 查询门户侧在线状态
+sudo kcxy-wifi -once           # 只认证一次，不常驻
 ```
 
 ### 下线（注销但不停止服务）
@@ -100,7 +102,8 @@ sudo kcxy-wifi -resume      # 恢复，下一轮自动重新认证
 `-offline` 会写一个暂停标记，常驻进程看到后跳过认证，所以不会被自动重连顶回去。
 标记文件在 `/var/lib/kcxy-wifi/paused`，服务和手动命令读写的是同一份。
 
-> 手动执行时如果报「读取配置失败」，加上 `-c /etc/kcxy-wifi/config.ini`。
+> 账号文件是 `600 root`，程序启动时就要加载它，所以手动执行（包括只读的
+> `-status`）都要用 `sudo`；普通用户直接运行会报 `permission denied`。
 
 ### 多套配置
 
