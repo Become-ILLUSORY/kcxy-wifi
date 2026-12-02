@@ -151,18 +151,30 @@ func run(cfg Config, portal *Portal, once bool) int {
 	failures := 0
 	// 记住上次成功的账号，下次优先尝试，避免每次都从失败账号开始
 	start := 0
+	// 常态在线时不重复打日志，只在状态切换时记录
+	healthy := false
+	linkReady := false
+	pausedNotified := false
 
 	for {
 		if isPaused(cfg) {
-			logInfo("处于下线状态，跳过自动认证（执行 -resume 恢复）")
+			if !pausedNotified {
+				logInfo("处于下线状态，跳过自动认证（执行 -resume 恢复）")
+				pausedNotified = true
+			}
+			healthy = false
+			linkReady = false
 			if once {
 				return 0
 			}
 			time.Sleep(second(cfg.CheckInterval))
 			continue
 		}
+		pausedNotified = false
 
 		if !waitForLink(cfg, portal) {
+			healthy = false
+			linkReady = false
 			logWarn("校园网未就绪，%d 秒后重试", cfg.RetryInterval)
 			reconnectWifi(cfg)
 			if once {
@@ -170,6 +182,12 @@ func run(cfg Config, portal *Portal, once bool) int {
 			}
 			time.Sleep(second(cfg.RetryInterval))
 			continue
+		}
+		if !linkReady {
+			if ip, err := InterfaceIPv4(cfg.Iface); err == nil {
+				logInfo("网卡 %s 已就绪，IP %s", cfg.Iface, ip)
+			}
+			linkReady = true
 		}
 
 		// 同时看门户侧和实际外网连通性：
@@ -179,7 +197,10 @@ func run(cfg Config, portal *Portal, once bool) int {
 		online := portal.IsOnline()
 		internet := HasInternet(cfg.Iface, cfg.PortalHost, cfg.TestURL, second(5))
 		if online && internet {
-			logInfo("在线状态正常")
+			if !healthy {
+				logInfo("在线状态正常")
+			}
+			healthy = true
 			failures = 0
 			if once {
 				return 0
@@ -188,7 +209,10 @@ func run(cfg Config, portal *Portal, once bool) int {
 			continue
 		}
 		if !online && internet {
-			logInfo("网络已连通，无需认证")
+			if !healthy {
+				logInfo("网络已连通，无需认证")
+			}
+			healthy = true
 			failures = 0
 			if once {
 				return 0
@@ -196,6 +220,7 @@ func run(cfg Config, portal *Portal, once bool) int {
 			time.Sleep(second(cfg.CheckInterval))
 			continue
 		}
+		healthy = false
 		if online {
 			logWarn("门户显示在线但外网探测不通，重新认证")
 		} else {
@@ -264,16 +289,13 @@ func run(cfg Config, portal *Portal, once bool) int {
 func waitForLink(cfg Config, portal *Portal) bool {
 	deadline := time.Now().Add(second(30))
 	for time.Now().Before(deadline) {
-		ip, err := InterfaceIPv4(cfg.Iface)
-		if err != nil {
+		if _, err := InterfaceIPv4(cfg.Iface); err != nil {
 			time.Sleep(2 * time.Second)
 			continue
 		}
 		if PortalReachable(cfg.PortalHost, 3) {
-			logInfo("网卡 %s 已就绪，IP %s", cfg.Iface, ip)
 			return true
 		}
-		logWarn("门户 %s 不可达，等待中", cfg.PortalHost)
 		time.Sleep(2 * time.Second)
 	}
 	return false
